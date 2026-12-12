@@ -1,56 +1,95 @@
 import streamlit as st
-from openai import OpenAI
+from openai import OpenAI, OpenAIError
 
-# Show title and description.
-st.title("💬 Chatbot")
+# 页面标题和说明
+st.title("💬 聊天机器人")
 st.write(
-    "This is a simple chatbot that uses OpenAI's GPT-3.5 model to generate responses. "
-    "To use this app, you need to provide an OpenAI API key, which you can get [here](https://platform.openai.com/account/api-keys). "
-    "You can also learn how to build this app step by step by [following our tutorial](https://docs.streamlit.io/develop/tutorials/llms/build-conversational-apps)."
+    "这是一个用 Streamlit 和 OpenAI 做的简单聊天机器人。"
+    "在左侧输入你的 OpenAI API Key 后，就可以开始聊天。"
 )
 
-# Ask user for their OpenAI API key via `st.text_input`.
-# Alternatively, you can store the API key in `./.streamlit/secrets.toml` and access it
-# via `st.secrets`, see https://docs.streamlit.io/develop/concepts/connections/secrets-management
-openai_api_key = st.text_input("OpenAI API Key", type="password")
-if not openai_api_key:
-    st.info("Please add your OpenAI API key to continue.", icon="🗝️")
-else:
+# 侧边栏设置
+with st.sidebar:
+    st.header("设置")
 
-    # Create an OpenAI client.
+    # 优先读取 Streamlit secrets，没有时让用户手动输入
+    try:
+        saved_api_key = st.secrets.get("OPENAI_API_KEY", "")
+    except Exception:
+        saved_api_key = ""
+
+    openai_api_key = st.text_input(
+        "OpenAI API Key",
+        value=saved_api_key,
+        type="password",
+        help="API Key 只会用来调用 OpenAI，不会显示在聊天记录里。",
+    )
+
+    model = st.selectbox(
+        "选择模型",
+        ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"],
+        index=0,
+        help="gpt-4o-mini 速度快、价格低，适合日常学习和测试。",
+    )
+
+    system_prompt = st.text_area(
+        "系统提示词",
+        value="你是一个友好、耐心的中文助手，回答要清楚、简洁，适合初学者理解。",
+        help="这里可以设定机器人的性格和回答风格。",
+    )
+
+    if st.button("清空聊天记录"):
+        st.session_state.messages = []
+        st.rerun()
+
+if not openai_api_key:
+    st.info("请先在左侧输入 OpenAI API Key。", icon="🗝️")
+else:
     client = OpenAI(api_key=openai_api_key)
 
-    # Create a session state variable to store the chat messages. This ensures that the
-    # messages persist across reruns.
+    # 保存聊天记录，避免页面刷新后消失
     if "messages" not in st.session_state:
         st.session_state.messages = []
 
-    # Display the existing chat messages via `st.chat_message`.
+    # 显示已有聊天记录
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
 
-    # Create a chat input field to allow the user to enter a message. This will display
-    # automatically at the bottom of the page.
-    if prompt := st.chat_input("What is up?"):
-
-        # Store and display the current prompt.
+    # 聊天输入框
+    if prompt := st.chat_input("你想聊什么？"):
         st.session_state.messages.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
             st.markdown(prompt)
 
-        # Generate a response using the OpenAI API.
-        stream = client.chat.completions.create(
-            model="gpt-3.5-turbo",
-            messages=[
-                {"role": m["role"], "content": m["content"]}
-                for m in st.session_state.messages
+        # 只发送最近 20 条消息，避免历史太长导致请求变慢、变贵
+        recent_messages = st.session_state.messages[-20:]
+        messages_for_api = [
+            {"role": "system", "content": system_prompt},
+            *[
+                {"role": message["role"], "content": message["content"]}
+                for message in recent_messages
             ],
-            stream=True,
-        )
+        ]
 
-        # Stream the response to the chat using `st.write_stream`, then store it in 
-        # session state.
-        with st.chat_message("assistant"):
-            response = st.write_stream(stream)
-        st.session_state.messages.append({"role": "assistant", "content": response})
+        try:
+            stream = client.chat.completions.create(
+                model=model,
+                messages=messages_for_api,
+                stream=True,
+            )
+
+            with st.chat_message("assistant"):
+                response = st.write_stream(stream)
+
+            st.session_state.messages.append(
+                {"role": "assistant", "content": response}
+            )
+
+        except OpenAIError as error:
+            # 出错时移除刚才的问题，方便用户修正后重新发送
+            st.session_state.messages.pop()
+            st.error(
+                "调用 OpenAI 时出错了，请检查 API Key、账户额度和网络后重试。"
+                f"\n\n错误信息：{error}"
+            )
